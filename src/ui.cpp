@@ -277,8 +277,16 @@ void scrollbar(int x, int y, int h, float offset, float visible, float total) {
 }
 
 void darken() {
-    auto* px = (uint16_t*)canvas.getBuffer();
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+    void* pixels = canvas.getBuffer();
+    if (!pixels) return;
+    const int count = canvas.width() * canvas.height();
+    if (canvas.getColorDepth() == lgfx::rgb332_1Byte) {
+        auto* px = static_cast<uint8_t*>(pixels);
+        for (int i = 0; i < count; i++) px[i] = (px[i] >> 2) & 0x24;  // quarter each RGB332 channel
+        return;
+    }
+    auto* px = static_cast<uint16_t*>(pixels);
+    for (int i = 0; i < count; i++) {
         uint16_t c = __builtin_bswap16(px[i]);  // sprite stores big-endian RGB565
         c = (c >> 2) & 0x39E7;                  // quarter brightness per channel
         px[i] = __builtin_bswap16(c);

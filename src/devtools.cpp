@@ -45,13 +45,14 @@ String line;
 void screenshot() {
     static const char HEX_DIGITS[] = "0123456789abcdef";
     static char row[SCREEN_W * 4 + 1];
-    auto* px = (const uint8_t*)canvas.getBuffer();
+    lgfx::swap565_t pixels[SCREEN_W];
+    const auto* bytes = reinterpret_cast<const uint8_t*>(pixels);
     Serial.printf("SHOT %d %d\n", SCREEN_W, SCREEN_H);
     for (int y = 0; y < SCREEN_H; y++) {
-        const uint8_t* p = px + y * SCREEN_W * 2;
+        canvas.readRect(0, y, SCREEN_W, 1, pixels);
         for (int i = 0; i < SCREEN_W * 2; i++) {
-            row[i * 2] = HEX_DIGITS[p[i] >> 4];
-            row[i * 2 + 1] = HEX_DIGITS[p[i] & 15];
+            row[i * 2] = HEX_DIGITS[bytes[i] >> 4];
+            row[i * 2 + 1] = HEX_DIGITS[bytes[i] & 15];
         }
         row[SCREEN_W * 4] = '\n';
         Serial.write(row, SCREEN_W * 4 + 1);

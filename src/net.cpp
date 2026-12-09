@@ -5,6 +5,7 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <mbedtls/ssl.h>
 
 namespace {
 constexpr const char* USER_AGENT = "SmartBoot/0.3 (Cardputer)";
@@ -364,6 +365,11 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
 
     int code = http.GET();
     if (code != HTTP_CODE_OK && code != HTTP_CODE_PARTIAL_CONTENT) {
+        char detail[1];
+        if (code == HTTPC_ERROR_CONNECTION_REFUSED && https && secure.lastError(detail, sizeof(detail)) == MBEDTLS_ERR_SSL_ALLOC_FAILED) {
+            http.end();
+            return {Fetch::OutOfMemory, code, "Not enough memory for HTTPS"};
+        }
         String err = code < 0 ? HTTPClient::errorToString(code) : String("HTTP error ") + code;
         http.end();
         return {code < 0 ? Fetch::ConnectFailed : Fetch::HttpError, code, err};

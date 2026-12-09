@@ -42,7 +42,7 @@ bool scanning();
 int scanResults(std::vector<Network>& out);  // -1 = still running, else count
 
 // HTTPS download, body delivered one line at a time (newline-separated).
-enum class Fetch : uint8_t { Ok, NotModified, NoWifi, ConnectFailed, HttpError, Empty };
+enum class Fetch : uint8_t { Ok, NotModified, NoWifi, ConnectFailed, HttpError, Empty, OutOfMemory };
 struct FetchStatus { Fetch result; int httpCode; String error; };
 String encodeQueryParam(const String& value);
 

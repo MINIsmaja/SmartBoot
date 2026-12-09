@@ -595,6 +595,7 @@ public:
 
 // ---- Install ------------------------------------------------------------------
 class Install : public Screen {
+    static constexpr int PROGRESS_Y = 90, PROGRESS_H = 30;
     Firmware fw;
     installer::Check check;
     installer::Result result{false, ""};
@@ -604,11 +605,7 @@ class Install : public Screen {
     String stage;
     int pct = -1;
 
-    // Drawn straight to the display from the install callback, which blocks the loop.
-    void progressFrame(const char* s, int p) {
-        if (stage == s && p == pct) return;  // called per download chunk; redraw on change only
-        stage = s;
-        pct = p;
+    void progressScreen() {
         canvas.fillScreen(col::bg);
         ui::statusBar(check.plan.target == installer::Target::SdBoot ? "SD Boot" : "Installing");
         ui::firmwareTile(102, 24, 36, fw.color, fw.name.c_str());
@@ -618,14 +615,26 @@ class Install : public Screen {
         String t = fw.name;
         while (t.length() > 3 && canvas.textWidth(t) > 224) t.remove(t.length() - 1);
         canvas.drawString(t, 120, 70);
-        ui::progressBar(30, 93, 180, 8, pct / 100.0f, accent());
-        char line[48];
-        snprintf(line, sizeof(line), "%s...  %d%%", s, pct);
         canvas.setFont(font::small());
         canvas.setTextColor(col::muted);
-        canvas.drawString(line, 120, 106);
         canvas.drawString("Keep the Cardputer on", 120, 120);
         canvas.pushSprite(&M5Cardputer.Display, 0, 0);
+    }
+
+    // Only redraw the progress strip while the install blocks the UI loop.
+    void progressFrame(const char* s, int p) {
+        if (stage == s && pct == p) return;
+        stage = s;
+        pct = p;
+        canvas.fillScreen(col::bg);
+        ui::progressBar(30, 3, 180, 8, pct / 100.0f, accent());
+        canvas.setFont(font::small());
+        canvas.setTextDatum(top_center);
+        canvas.setTextColor(col::muted);
+        char line[48];
+        snprintf(line, sizeof(line), "%s...  %d%%", s, pct);
+        canvas.drawString(line, 120, 16);
+        canvas.pushSprite(&M5Cardputer.Display, 0, PROGRESS_Y);
     }
 
     void finish() {
@@ -660,9 +669,21 @@ public:
         choice = 0;
         stage = "";
         pct = -1;
+        progressScreen();
+        // Release most of the framebuffer so TLS can allocate its handshake buffers
+        // while the SD card and its file are open.
+        canvas.deleteSprite();
+        canvas.createSprite(SCREEN_W, PROGRESS_H);
         progressFrame("Starting", 0);
         result = installer::install(fw, check.manifest, check.plan,
                                     [&](const char* s, int p) { progressFrame(s, p); });
+        canvas.deleteSprite();
+        canvas.setColorDepth(16);
+        if (!canvas.createSprite(SCREEN_W, SCREEN_H)) {
+            // A fragmented heap can fit a full 8-bit frame even when RGB565 won't fit.
+            canvas.setColorDepth(8);
+            canvas.createSprite(SCREEN_W, SCREEN_H);
+        }
         done = true;
         doneAt = millis();
     }
