@@ -544,8 +544,8 @@ public:
             if (!sdPlan.ok) {
                 body = sdPlan.reason;
                 color = col::warning;
-            } else if (fromSd()) body = "Copy from SD and boot. Power cycle to return.";
-            else body = "Download to SD and boot. Power cycle to return.";
+            } else if (fromSd()) body = "Keep this file on SD and add it to Home.";
+            else body = "Download to SD and add it to Home.";
         } else if (!p.ok) {
             body = p.reason;
             color = col::warning;
@@ -600,6 +600,9 @@ class Install : public Screen {
     installer::Check check;
     installer::Result result{false, ""};
     bool done = false;
+    bool startSdApp = false;
+    bool fromHome = false;
+    String installedPath;
     uint32_t doneAt = 0;
     int choice = 0;  // after success: 0 = open now, 1 = done
     String stage;
@@ -638,12 +641,32 @@ class Install : public Screen {
     }
 
     void finish() {
+        if (fromHome) {
+            nav::pop();
+            return;
+        }
+        if (check.plan.target == installer::Target::SdBoot && result.ok) {
+            nav::reset(screens::homeWithSdApp(installedPath));
+            return;
+        }
         nav::pop();  // Install
         nav::pop();  // Details, which still shows the old plan
         ui::toast(result.message.c_str(), result.ok ? col::success : col::danger);
     }
 
     void openNow() {
+        if (check.plan.target == installer::Target::SdBoot) {
+            check.manifest.sdPath = installedPath;
+            installer::Plan plan = installer::plan(fw, check.manifest, installer::Target::SdBoot);
+            if (!plan.ok) {
+                ui::toast(plan.reason.c_str(), col::danger);
+                return;
+            }
+            check.plan = std::move(plan);
+            startSdApp = true;
+            onEnter();
+            return;
+        }
         const App* a = apps::byId(fw.id);
         if (!a) return finish();
         canvas.fillScreen(col::bg);
@@ -659,14 +682,17 @@ class Install : public Screen {
     }
 
 public:
-    void set(const Firmware& f, const installer::Check& c) {
+    void set(const Firmware& f, const installer::Check& c, bool start) {
         fw = f;
         check = c;
+        startSdApp = fromHome = start;
+        installedPath = "";
     }
 
     void onEnter() override {
         done = false;
-        choice = 0;
+        const bool externalInstall = check.plan.target == installer::Target::SdBoot && !startSdApp;
+        choice = externalInstall ? 1 : 0;
         stage = "";
         pct = -1;
         progressScreen();
@@ -675,8 +701,9 @@ public:
         canvas.deleteSprite();
         canvas.createSprite(SCREEN_W, PROGRESS_H);
         progressFrame("Starting", 0);
-        result = installer::install(fw, check.manifest, check.plan,
-                                    [&](const char* s, int p) { progressFrame(s, p); });
+        const auto progress = [&](const char* s, int p) { progressFrame(s, p); };
+        result = externalInstall ? installer::installExternal(fw, check.manifest, installedPath, progress)
+                                 : installer::install(fw, check.manifest, check.plan, progress);
         canvas.deleteSprite();
         canvas.setColorDepth(16);
         if (!canvas.createSprite(SCREEN_W, SCREEN_H)) {
@@ -711,13 +738,13 @@ public:
     void draw() override {
         if (!done) return;
         canvas.fillScreen(col::bg);
-        ui::statusBar(result.ok ? "Installed" : "Install failed");
+        ui::statusBar(result.ok ? "Installed" : startSdApp ? "Start failed" : "Install failed");
         ui::drawIcon(result.ok ? Icon::Check : Icon::Info, 120, 42, 40, result.ok ? col::success : col::danger,
                      col::bg);
         canvas.setFont(font::title());
         canvas.setTextDatum(top_center);
         canvas.setTextColor(col::text);
-        canvas.drawString(result.ok ? "All done!" : "Couldn't install", 120, 66);
+        canvas.drawString(result.ok ? "All done!" : startSdApp ? "Couldn't start" : "Couldn't install", 120, 66);
         canvas.setFont(font::small());
         if (!result.ok) {
             ui::wrapText(result.message.c_str(), 16, 86, 208, 11, col::muted, true);
@@ -752,6 +779,6 @@ namespace screens {
 Screen* store() { return &storeScreen; }
 Screen* details(const Firmware& f, const installer::Check& c) { detailsScreen.set(f, c); return &detailsScreen; }
 Screen* confirmInstall(const Firmware& f, const installer::Check& c) { confirmScreen.set(f, c); return &confirmScreen; }
-Screen* install(const Firmware& f, const installer::Check& c) { installScreen.set(f, c); return &installScreen; }
+Screen* install(const Firmware& f, const installer::Check& c, bool start) { installScreen.set(f, c, start); return &installScreen; }
 Screen* confirmRemove(const App& a) { removeScreen.set(a); return &removeScreen; }
 }

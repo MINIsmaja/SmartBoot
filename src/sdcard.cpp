@@ -1,4 +1,5 @@
 #include "sdcard.h"
+#include <ArduinoJson.h>
 #include <SD.h>
 #include <SPI.h>
 #include <algorithm>
@@ -14,8 +15,11 @@ constexpr int PIN_SCK = 40, PIN_MISO = 39, PIN_MOSI = 14, PIN_CS = 12;
 constexpr size_t MAX_ENTRIES = 256;  // per folder; keeps a huge folder from filling RAM
 constexpr uint8_t IMAGE_MAGIC = 0xE9;
 constexpr uint16_t CHIP_ESP32S3 = 9;
+constexpr char DOWNLOADS[] = "/downloads";
+constexpr size_t MAX_RECORD_BYTES = 4096;
 
 bool mounted = false;
+std::vector<sdcard::Installed> installedApps;
 
 bool endsWithBin(const String& name) {
     return name.length() > 4 && name.substring(name.length() - 4).equalsIgnoreCase(".bin");
@@ -46,12 +50,13 @@ bool readAt(File& f, uint32_t offset, void* buf, size_t len) {
 
 String downloadName(const Firmware& fw) {
     String name;
-    for (unsigned char c : fw.name + "-" + fw.version) {
+    const String title = fw.name + "-" + fw.version;
+    for (unsigned char c : title) {
         if (name.length() >= 60) break;
         name += static_cast<char>(isalnum(c) || c == '-' || c == '.' || c == '_' ? c : '_');
     }
     // Prefix the name so even a title beginning with a dot is visible in the SD browser.
-    return "/downloads/FW-" + name;
+    return String(DOWNLOADS) + "/FW-" + name;
 }
 
 // Length of the app image at `offset`: header, segments, checksum padding to 16 bytes,
@@ -73,6 +78,23 @@ void refuse(installer::Check& c, const String& reason) {
     c.done = true;
     c.plan = installer::Plan();
     c.plan.reason = reason;
+}
+
+bool readRecord(const String& path, JsonDocument& doc) {
+    File file = SD.open(path);
+    return file && file.size() <= MAX_RECORD_BYTES &&
+        !deserializeJson(doc, file, DeserializationOption::NestingLimit(6));
+}
+
+bool validImage(File& file, const installer::Manifest& manifest) {
+    if (!file || !manifest.appSize) return false;
+    uint64_t required = uint64_t(manifest.appOffset) + manifest.appSize;
+    for (const auto& data : manifest.data)
+        if (data.copySize) required = std::max(required, uint64_t(data.srcOffset) + data.copySize);
+    esp_image_header_t header;
+    return file.size() >= required && readAt(file, manifest.appOffset, &header, sizeof(header)) &&
+        header.magic == IMAGE_MAGIC && header.chip_id == CHIP_ESP32S3 &&
+        imageLength(file, manifest.appOffset, header) != 0;
 }
 }  // namespace
 
@@ -140,6 +162,10 @@ installer::Check inspect(const String& path, Firmware& fw) {
     fw.about = "From the SD card: " + path;
     fw.color = catalog::tileColor(fw.name.c_str());
 
+    if (!mount()) {
+        refuse(c, "Insert an SD card");
+        return c;
+    }
     File f = SD.open(path);
     if (!f) {
         refuse(c, "The file can't be read");
@@ -241,13 +267,12 @@ installer::Check inspect(const String& path, Firmware& fw) {
 
 bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const char* deviceId,
                   const std::function<void(int)>& onProgress, String& path, String& error) {
-    constexpr const char* directory = "/downloads";
     constexpr const char* staging = "/downloads/.smartboot-download.part";
     if (!mount()) {
         error = "Insert an SD card";
         return false;
     }
-    if (!SD.exists(directory) && !SD.mkdir(directory)) {
+    if (!SD.exists(DOWNLOADS) && !SD.mkdir(DOWNLOADS)) {
         error = "Couldn't create downloads folder";
         return false;
     }
@@ -274,14 +299,7 @@ bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const
         error = writeFailed ? String("Couldn't write to SD card") : download.error;
     } else {
         File saved = SD.open(staging);
-        esp_image_header_t header;
-        uint64_t required = uint64_t(manifest.appOffset) + manifest.appSize;
-        for (const auto& data : manifest.data)
-            if (data.copySize) required = std::max(required, uint64_t(data.srcOffset) + data.copySize);
-        const bool valid = saved && saved.size() >= required
-            && readAt(saved, manifest.appOffset, &header, sizeof(header))
-            && header.magic == IMAGE_MAGIC && header.chip_id == CHIP_ESP32S3
-            && imageLength(saved, manifest.appOffset, header) != 0;
+        const bool valid = validImage(saved, manifest);
         saved.close();
         if (!valid) error = "Incomplete or invalid firmware download";
         else if (SD.rename(staging, destination)) {
@@ -291,6 +309,149 @@ bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const
     }
     SD.remove(staging);
     return false;
+}
+
+const std::vector<Installed>& installed() { return installedApps; }
+
+void refreshInstalled() {
+    installedApps.clear();
+    const bool wasMounted = mounted;
+    if (!mount()) return;
+    File directory = SD.open(DOWNLOADS);
+    bool isDir;
+    for (String file = directory.getNextFileName(&isDir); file.length() && installedApps.size() < MAX_ENTRIES;
+         file = directory.getNextFileName(&isDir)) {
+        if (isDir) continue;
+        const String name = baseName(file);
+        const String path = String(DOWNLOADS) + "/" + name;
+        Installed app;
+        JsonDocument record;
+        if (name.startsWith(".sb-") && name.endsWith(".link")) {
+            if (!readRecord(path, record)) continue;
+            app.record = path;
+            app.path = record["path"] | "";
+        } else if (name.startsWith("FW-") && endsWithBin(name)) {
+            app.path = path;
+            app.record = path + ".sb";
+            readRecord(app.record, record);
+            app.name = name.substring(3, name.length() - 4);
+            app.name.replace('_', ' ');
+            if (app.name.isEmpty()) app.name = "Downloaded firmware";
+        } else continue;
+        if (!app.path.startsWith("/") || !endsWithBin(app.path) || !SD.exists(app.path)) continue;
+        if (const char* title = record["name"].as<const char*>()) app.name = title;
+        if (app.name.isEmpty()) app.name = baseName(app.path);
+        app.version = record["version"] | "";
+        app.color = catalog::tileColor(app.name.c_str());
+        installedApps.push_back(std::move(app));
+    }
+    directory.close();
+    if (!wasMounted) unmount();
+    std::sort(installedApps.begin(), installedApps.end(), [](const Installed& a, const Installed& b) {
+        return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+}
+
+bool registerInstalled(const Firmware& fw, const installer::Manifest& manifest, const String& path, String& error) {
+    if (!mount() || !SD.exists(path) || (!SD.exists(DOWNLOADS) && !SD.mkdir(DOWNLOADS))) {
+        error = "Couldn't open the firmware on SD";
+        return false;
+    }
+    const bool downloaded = path.startsWith(String(DOWNLOADS) + "/FW-");
+    String recordPath = path + ".sb";
+    if (!downloaded) {
+        uint64_t key = 14695981039346656037ull;
+        for (unsigned char c : path) key = (key ^ c) * 1099511628211ull;
+        char link[48];
+        snprintf(link, sizeof(link), "%s/.sb-%016llx.link", DOWNLOADS, (unsigned long long)key);
+        recordPath = link;
+    }
+    if (SD.exists(recordPath)) {
+        JsonDocument existing;
+        if (readRecord(recordPath, existing) && path == (existing["path"] | "")) return true;
+        error = "Couldn't update the SD app entry";
+        return false;
+    }
+
+    JsonDocument doc;
+    doc["path"] = path;
+    doc["id"] = fw.id;
+    doc["name"] = fw.name;
+    doc["version"] = manifest.version;
+    if (downloaded) {
+        doc["offset"] = manifest.appOffset;
+        doc["size"] = manifest.appSize;
+        JsonArray data = doc["data"].to<JsonArray>();
+        for (const auto& part : manifest.data) {
+            JsonObject item = data.add<JsonObject>();
+            item["label"] = part.label;
+            item["type"] = part.subtype;
+            item["size"] = part.size;
+            item["offset"] = part.srcOffset;
+            item["copy"] = part.copySize;
+        }
+    }
+    const size_t expected = measureJson(doc);
+    if (expected > MAX_RECORD_BYTES) {
+        error = "SD app information is too large";
+        return false;
+    }
+    const String staging = recordPath + ".part";
+    SD.remove(staging);
+    File file = SD.open(staging, FILE_WRITE);
+    const bool written = file && serializeJson(doc, file) == expected;
+    file.close();
+    if (written && SD.rename(staging, recordPath)) return true;
+    SD.remove(staging);
+    error = "Couldn't save the SD app entry";
+    return false;
+}
+
+installer::Check checkInstalled(const Installed& app, Firmware& fw) {
+    installer::Check check;
+    if (!mount()) {
+        refuse(check, "Insert the app's SD card");
+        return check;
+    }
+    JsonDocument record;
+    readRecord(app.record, record);
+    if (record["size"].is<uint32_t>() && app.path == (record["path"] | "")) {
+        auto& manifest = check.manifest;
+        manifest.appSize = record["size"] | 0u;
+        manifest.appOffset = record["offset"] | 0u;
+        for (JsonObjectConst item : record["data"].as<JsonArrayConst>()) {
+            installer::DataPart part;
+            part.label = item["label"] | "";
+            part.subtype = item["type"] | 0u;
+            if (part.subtype != parts::SUB_FAT && part.subtype != parts::SUB_SPIFFS &&
+                part.subtype != parts::SUB_LITTLEFS) {
+                refuse(check, "Invalid SD app storage information");
+                return check;
+            }
+            part.size = item["size"] | 0u;
+            part.srcOffset = item["offset"] | 0u;
+            part.copySize = item["copy"] | 0u;
+            manifest.data.push_back(std::move(part));
+        }
+        File file = SD.open(app.path);
+        if (!validImage(file, manifest)) {
+            refuse(check, "Incomplete or invalid firmware file");
+            return check;
+        }
+    } else {
+        check = inspect(app.path, fw);
+        if (!check.manifest.appSize) return check;
+    }
+    fw.id = record["id"] | "";
+    if (fw.id.isEmpty()) fw.id = "sd:" + baseName(app.path);
+    fw.name = app.name;
+    fw.color = app.color;
+    fw.version = app.version.length() ? app.version : fw.version;
+    check.manifest.sdPath = app.path;
+    check.manifest.version = fw.version;
+    check.plan = installer::plan(fw, check.manifest, installer::Target::SdBoot);
+    check.done = true;
+    return check;
 }
 
 bool read(const String& path, uint32_t offset, uint32_t len,

@@ -74,5 +74,7 @@ struct Result { bool ok; String message; };
 // onProgress(stage, 0..100). Blocks until done (tens of seconds).
 Result install(const Firmware& fw, const Manifest& m, const Plan& p,
                const std::function<void(const char*, int)>& onProgress = nullptr);
+Result installExternal(const Firmware& fw, const Manifest& m, String& path,
+                       const std::function<void(const char*, int)>& onProgress);
 
 }  // namespace installer

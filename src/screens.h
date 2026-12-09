@@ -26,10 +26,11 @@ namespace screens {
 Screen* splash();
 Screen* welcome();
 Screen* home();
+Screen* homeWithSdApp(const String& path);
 Screen* store();
 Screen* details(const Firmware& fw, const installer::Check& check);
 Screen* confirmInstall(const Firmware& fw, const installer::Check& check);
-Screen* install(const Firmware& fw, const installer::Check& check);
+Screen* install(const Firmware& fw, const installer::Check& check, bool startSdApp = false);
 Screen* confirmRemove(const App& app);
 Screen* sdBrowser();  // install .bin files from the microSD card
 Screen* transfer();   // get files onto the SD card: Wi-Fi upload page or USB drive

@@ -2,6 +2,7 @@
 // selected when the Cardputer is turned on; then SmartBoot's own tiles.
 #include <algorithm>
 #include "apps.h"
+#include "sdcard.h"
 #include "screens.h"
 
 using ui::Icon;
@@ -24,11 +25,20 @@ constexpr int FRAME_PADDING = 4;
 class Home : public Screen {
     int sel = 0;
     float pos = 0;  // animated position of the carousel
+    String selectSd;
 
-    int count() const { return apps::count() + FIXED; }
-    bool isApp(int i) const { return i < apps::count(); }
-    const Item& fixed(int i) const { return ITEMS[i - apps::count()]; }
-    uint16_t colorOf(int i) const { return isApp(i) ? rgb(apps::get(i).color) : fixed(i).color; }
+    int appCount() const { return apps::count() + sdcard::installed().size(); }
+    int count() const { return appCount() + FIXED; }
+    bool isApp(int i) const { return i < appCount(); }
+    bool isSdApp(int i) const { return isApp(i) && i >= apps::count(); }
+    const sdcard::Installed& sdApp(int i) const { return sdcard::installed()[i - apps::count()]; }
+    const Item& fixed(int i) const { return ITEMS[i - appCount()]; }
+    const String& appName(int i) const { return isSdApp(i) ? sdApp(i).name : apps::get(i).name; }
+    const String& appVersion(int i) const { return isSdApp(i) ? sdApp(i).version : apps::get(i).version; }
+    uint16_t colorOf(int i) const {
+        if (!isApp(i)) return fixed(i).color;
+        return rgb(isSdApp(i) ? sdApp(i).color : apps::get(i).color);
+    }
 
     void launch(const App& app) {
         canvas.fillScreen(col::bg);
@@ -42,8 +52,18 @@ class Home : public Screen {
     }
 
     void open(int i) {
+        if (isSdApp(i)) {
+            Firmware fw;
+            const installer::Check check = sdcard::checkInstalled(sdApp(i), fw);
+            if (check.plan.ok) nav::push(screens::install(fw, check, true));
+            else {
+                sdcard::unmount();
+                ui::toast(check.plan.reason.c_str(), col::danger);
+            }
+            return;
+        }
         if (isApp(i)) return launch(apps::get(i));
-        switch (i - apps::count()) {
+        switch (i - appCount()) {
             case 0: nav::push(screens::store()); break;
             case 1: nav::push(screens::sdBrowser()); break;
             case 2: nav::push(screens::transfer()); break;
@@ -57,7 +77,7 @@ class Home : public Screen {
     void appTile(int i, int x, int cy, int size, float t) {
         uint16_t c = mix(colorOf(i), col::surface, t * 170);
         canvas.fillSmoothRoundRect(x - size / 2, cy - size / 2, size, size, size / 4, c);
-        char letter[2] = {static_cast<char>(toupper(static_cast<unsigned char>(apps::get(i).name[0]))), 0};
+        char letter[2] = {static_cast<char>(toupper(static_cast<unsigned char>(appName(i)[0]))), 0};
         canvas.setFont(font::big());
         canvas.setTextSize(float(size) / TILE_SIZE);
         canvas.setTextDatum(middle_center);
@@ -91,13 +111,26 @@ class Home : public Screen {
     }
 
 public:
+    void selectSdApp(const String& path) { selectSd = path; }
+
+    void onEnter() override {
+        sdcard::refreshInstalled();
+        if (selectSd.length()) {
+            for (int i = apps::count(); i < appCount(); ++i)
+                if (sdApp(i).path == selectSd) { sel = i; break; }
+            selectSd = "";
+        }
+        sel = min(sel, count() - 1);
+        pos = sel;
+    }
+
     void onKey(const KeyEvent& e) override {
         switch (e.key) {
             case Key::Left: case Key::Up: sel = max(0, sel - 1); break;
             case Key::Right: case Key::Down: sel = min(count() - 1, sel + 1); break;
             case Key::Ok: open(sel); break;
             case Key::Tab:
-                if (isApp(sel)) nav::push(screens::confirmRemove(apps::get(sel)));
+                if (sel < apps::count()) nav::push(screens::confirmRemove(apps::get(sel)));
                 break;
             case Key::Char:
                 if (e.ch >= '1' && e.ch <= '9' && e.ch - '1' < count()) open(e.ch - '1');
@@ -139,9 +172,9 @@ public:
                 ui::drawIcon(fixed(i).icon, x, cy, size * 0.58f, mix(TFT_WHITE, c, t * 120), c);
             }
         }
-        String name = isApp(sel) ? apps::get(sel).name : String(fixed(sel).name);
-        String desc = isApp(sel) ? "Installed app" + (apps::get(sel).version.length() ? " - " + apps::get(sel).version : String())
-                                 : String(fixed(sel).desc);
+        String name = isApp(sel) ? appName(sel) : String(fixed(sel).name);
+        String desc = isApp(sel) ? (isSdApp(sel) ? "SD app" : "Installed app") : fixed(sel).desc;
+        if (isApp(sel) && appVersion(sel).length()) desc += " - " + appVersion(sel);
         canvas.setFont(font::title());
         canvas.setTextDatum(top_center);
         canvas.setTextColor(col::text);
@@ -154,7 +187,9 @@ public:
         canvas.drawString(desc, 120, 101);
 
         pageDots(n);
-        if (isApp(sel))
+        if (isSdApp(sel))
+            ui::footer({{"lr", "choose"}, {"ok", "start"}});
+        else if (isApp(sel))
             ui::footer({{"lr", "choose"}, {"ok", "start"}, {"tab", "remove"}});
         else
             ui::footer({{"lr", "choose"}, {"ok", "open"}, {"1-9", "jump"}});
@@ -167,4 +202,5 @@ Home homeScreen;
 
 namespace screens {
 Screen* home() { return &homeScreen; }
+Screen* homeWithSdApp(const String& path) { homeScreen.selectSdApp(path); return &homeScreen; }
 }

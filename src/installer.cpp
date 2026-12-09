@@ -413,10 +413,30 @@ Check check(const Firmware& fw) {
     return c;
 }
 
+Result installExternal(const Firmware& fw, const Manifest& m, String& path,
+                       const std::function<void(const char*, int)>& onProgress) {
+    path = m.sdPath;
+    String error;
+    bool saved = true;
+    if (path.isEmpty()) {
+        const String id = fw.appImageOnly ? String() : deviceId();
+        if (onProgress) onProgress("Downloading to SD", 0);
+        saved = sdcard::saveFirmware(fw, m, id.isEmpty() ? nullptr : id.c_str(), [&](int percent) {
+            if (onProgress) onProgress("Downloading to SD", percent);
+        }, path, error);
+    }
+    if (saved) {
+        if (onProgress) onProgress("Adding to Home", 100);
+        saved = sdcard::registerInstalled(fw, m, path, error);
+    }
+    sdcard::unmount();
+    return {saved, saved ? fw.name + " is installed on SD" : error};
+}
+
 Result install(const Firmware& fw, const Manifest& m, const Plan& p,
                const std::function<void(const char*, int)>& onProgress) {
-    String sdPath = m.sdPath;
-    const bool saveToSd = p.target == Target::SdBoot && sdPath.isEmpty();
+    const String& sdPath = m.sdPath;
+    const bool fromSd = sdPath.length() > 0;
     const String id = sdPath.length() || fw.appImageOnly ? String() : deviceId();
     const char* hwid = id.isEmpty() ? nullptr : id.c_str();
     uint64_t total = m.appSize, done = 0;
@@ -434,18 +454,13 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
         return !p.fallbackNeeded || parts::write(p.fallback);
     };
     auto fail = [&](const String& message) -> Result {
-        if (saveToSd) sdcard::unmount();
+        if (p.target == Target::SdBoot) sdcard::unmount();
         apps::reload();
         return {false, message};
     };
     String err;
-    if (saveToSd) {
-        if (onProgress) onProgress("Downloading to SD", 0);
-        if (!sdcard::saveFirmware(fw, m, hwid, [&](int percent) {
-            if (onProgress) onProgress("Downloading to SD", percent);
-        }, sdPath, err)) return fail(err);
-    }
-    const bool fromSd = sdPath.length() > 0;
+    if (p.target == Target::SdBoot && !fromSd) return fail("No SD firmware file");
+    if (fromSd && !sdcard::mount()) return fail("Insert the app's SD card");
     // Copies [offset, offset + length) of the download or SD file into w; "" when it worked.
     auto fetch = [&](uint32_t offset, uint32_t length, FlashWriter& w, const char* stage) -> String {
         auto chunk = [&](const uint8_t* d, size_t n) {
@@ -499,7 +514,7 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
         // Record ownership before exposing the temporary partitions to the bootloader.
         if (!apps::save(a)) return fail("Couldn't save SD boot information");
         if (!parts::write(p.table, &err)) return fail(err);
-        if (saveToSd) sdcard::unmount();
+        sdcard::unmount();
         report("Starting");
         apps::launch(a, &err);  // restarts on success
         apps::discardSdBoot();
