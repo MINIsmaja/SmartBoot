@@ -178,6 +178,7 @@ bool fetchDetails(Firmware& fw, String* error) {
             const RecInfo* entry = recInfo(fw.id);
             if (entry && entry->releaseUrl) {
                 fw.url = entry->releaseUrl;
+                fw.sourceUrl = "";
                 fw.version = entry->releaseVersion;
                 fw.appSize = fw.size = entry->releaseSize;
                 fw.appOffset = 0;
@@ -204,8 +205,8 @@ bool fetchDetails(Firmware& fw, String* error) {
         return false;
     }
     // LauncherHub returns both legacy CDN filenames and full download URLs.
-    const String source = file.startsWith("https://") || file.startsWith("http://") ? file : FIRMWARE_CDN + file;
-    fw.url = String(HUB_API) + "/download" + query + "&file=" + net::encodeQueryParam(source);
+    fw.sourceUrl = file.startsWith("https://") || file.startsWith("http://") ? file : FIRMWARE_CDN + file;
+    fw.url = String(HUB_API) + "/download" + query + "&file=" + net::encodeQueryParam(fw.sourceUrl);
     fw.appImageOnly = false;
     return true;
 }
@@ -214,16 +215,22 @@ net::FetchStatus downloadFirmware(const Firmware& fw, size_t offset, size_t leng
                                   const std::function<bool(const uint8_t*, size_t)>& onChunk,
                                   const std::function<void(int)>& onProgress, const char* deviceId) {
     bool received = false;
-    const auto status = net::downloadBinary(fw.url, offset, length, [&](const uint8_t* data, size_t size) {
+    const auto sink = [&](const uint8_t* data, size_t size) {
         received = true;
         return onChunk(data, size);
-    }, onProgress, deviceId);
-    const bool redirectFailed = status.result == net::Fetch::ConnectFailed ||
-        (status.httpCode >= 300 && status.httpCode < 400);
+    };
+    const auto canRetry = [&](const net::FetchStatus& status) {
+        const int code = status.httpCode;
+        return !received && (status.result == net::Fetch::ConnectFailed || status.result == net::Fetch::Empty
+            || (code >= 300 && code < 400) || code == 404 || code == 408 || code >= 500);
+    };
+    auto status = net::downloadBinary(fw.url, offset, length, sink, onProgress, deviceId);
     constexpr char redirectPrefix[] = HUB_API "/download?";
-    if (!received && redirectFailed && fw.url.startsWith(redirectPrefix)) {
+    if (canRetry(status) && fw.url.startsWith(redirectPrefix)) {
         const String proxyUrl = HUB_API "/proxy?" + fw.url.substring(sizeof(redirectPrefix) - 1);
-        return net::downloadBinary(proxyUrl, offset, length, onChunk, onProgress, deviceId);
+        status = net::downloadBinary(proxyUrl, offset, length, sink, onProgress, deviceId);
+        if (canRetry(status) && fw.sourceUrl.startsWith("https://"))
+            status = net::downloadBinary(fw.sourceUrl, offset, length, sink, onProgress);
     }
     return status;
 }

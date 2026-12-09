@@ -13,6 +13,7 @@
 // and the download link are only known after fetchDetails().
 struct Firmware {
     String id, name, author, tagline, about, good, url, version, date;
+    String sourceUrl;          // original file URL kept for recovery if LauncherHub is unreachable
     uint32_t size = 0;        // full flash image size in bytes (for display)
     uint32_t appSize = 0;     // app image bytes to write to the OTA slot
     uint32_t appOffset = 0;   // bytes to skip at the start of the download

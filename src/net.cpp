@@ -359,6 +359,8 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
     http.setUserAgent(USER_AGENT);
     if (deviceId) http.addHeader("HWID", deviceId);
     if (want) http.addHeader("Range", String("bytes=") + skip + "-" + (skip + want - 1));
+    const char* headers[] = {"Content-Range"};
+    http.collectHeaders(headers, 1);
 
     int code = http.GET();
     if (code != HTTP_CODE_OK && code != HTTP_CODE_PARTIAL_CONTENT) {
@@ -367,6 +369,15 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
         return {code < 0 ? Fetch::ConnectFailed : Fetch::HttpError, code, err};
     }
 
+    if (code == HTTP_CODE_PARTIAL_CONTENT) {
+        unsigned long first = 0, last = 0;
+        const String range = http.header("Content-Range");
+        if (!want || sscanf(range.c_str(), "bytes %lu-%lu/", &first, &last) != 2 || first != skip
+            || last < first || last - first != want - 1) {
+            http.end();
+            return {Fetch::Empty, code, "Unexpected download range"};
+        }
+    }
     const int responseLength = http.getSize();
     const size_t expected = want ? want : (responseLength > 0 ? responseLength : 0);
     WiFiClient* stream = http.getStreamPtr();
