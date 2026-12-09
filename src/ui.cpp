@@ -69,7 +69,7 @@ void drawIcon(Icon icon, int cx, int cy, int s, uint16_t c, uint16_t bg) {
         }
         case Icon::SdCard: {
             int w = s * 0.60f, h = s * 0.80f, x = cx - w / 2, y = cy - h / 2, cut = s * 0.20f;
-            canvas.fillRoundRect(x, y, w, h, max(1, s / 12), c);
+            canvas.fillSmoothRoundRect(x, y, w, h, max(1, s / 12), c);
             canvas.fillTriangle(x + w - cut, y - 1, x + w + 1, y - 1, x + w + 1, y + cut, bg);
             int pinW = max(1, s / 14), gap = (w - cut) / 4;
             for (int i = 0; i < 3; i++)
@@ -119,47 +119,61 @@ void drawIcon(Icon icon, int cx, int cy, int s, uint16_t c, uint16_t bg) {
             float r = s * 0.38f, t = max(2.0f, s * 0.10f);
             canvas.fillArc(cx, cy + s * 0.04f, r - t, r, 300, 360, c);
             canvas.fillArc(cx, cy + s * 0.04f, r - t, r, 0, 240, c);
-            canvas.fillRoundRect(cx - t / 2, cy - s * 0.42f, t, s * 0.42f, t / 2, c);
+            canvas.fillSmoothRoundRect(cx - t / 2, cy - s * 0.42f, t, s * 0.42f, t / 2, c);
             break;
         }
     }
 }
 
+void fillFramedRoundRect(int x, int y, int w, int h, int radius, uint16_t fill, uint16_t border) {
+    canvas.fillSmoothRoundRect(x, y, w, h, radius, border);
+    // Inset the fill by one pixel to antialias both edges of the frame.
+    canvas.fillSmoothRoundRect(x + 1, y + 1, w - 2, h - 2, max(0, radius - 1), fill);
+}
+
 void statusBar(const char* title) {
+    constexpr int centerY = (STATUS_H - 1) / 2, textY = centerY + 1;
+    constexpr int batteryWidth = 18, batteryHeight = 9, capWidth = 2;
+    constexpr int batteryX = SCREEN_W - 4 - batteryWidth - capWidth;
+    constexpr int batteryY = centerY - batteryHeight / 2;
+    constexpr int percentRight = batteryX - 4;
+    constexpr int wifiRadius = 7, wifiGap = 6;
+    constexpr int wifiY = centerY + 3;
+
     readBattery();
     canvas.fillRect(0, 0, SCREEN_W, STATUS_H, col::bg);
     canvas.drawFastHLine(0, STATUS_H - 1, SCREEN_W, col::surface2);
-    canvas.fillCircle(7, 7, 3, accent());
+    canvas.fillCircle(7, centerY, 3, accent());
     canvas.setFont(font::body());
     canvas.setTextDatum(middle_left);
     canvas.setTextColor(col::text);
-    canvas.drawString(title, 15, 8);
+    canvas.drawString(title, 15, textY);
 
-    // Battery: outline, nub, fill level, then the percentage to its left
-    int bx = SCREEN_W - 24, by = 4;
-    canvas.drawRoundRect(bx, by, 18, 9, 2, col::muted);
-    canvas.fillRect(bx + 18, by + 3, 2, 3, col::muted);
-    int x = bx - 4;
+    fillFramedRoundRect(batteryX, batteryY, batteryWidth, batteryHeight, 2, col::bg, col::muted);
+    canvas.fillRect(batteryX + batteryWidth, centerY - 1, capWidth, 3, col::muted);
+    canvas.setFont(font::small());
     if (battery >= 0) {
         uint16_t c = charging ? col::success : battery > 50 ? col::success : battery > 20 ? col::warning : col::danger;
-        canvas.fillRect(bx + 2, by + 2, max(1, 14 * battery / 100), 5, c);
+        canvas.fillRect(batteryX + 2, batteryY + 2, max(1, (batteryWidth - 4) * battery / 100),
+                        batteryHeight - 4, c);
         char pct[8];
         snprintf(pct, sizeof(pct), "%d%%", battery);
-        canvas.setFont(font::small());
         canvas.setTextDatum(middle_right);
         canvas.setTextColor(col::muted);
-        canvas.drawString(pct, x, 8);
-        x -= canvas.textWidth(pct) + 6;
+        canvas.drawString(pct, percentRight, textY);
     }
-    // Wi-Fi: bright when online (brightness by signal), amber connecting, grey off
-    int wx = x - 7;
+
+    // Reserve space for the full percentage so the Wi-Fi icon stays in place.
+    const int wifiX = percentRight - canvas.textWidth("100%") - wifiGap - wifiRadius;
     net::State ws = net::state();
     int wb = net::bars();
     uint16_t wc = ws == net::State::Online ? accent()
                   : ws == net::State::Connecting ? col::warning : col::faint;
-    canvas.fillArc(wx, 12, 6, 7, 225, 315, ws == net::State::Online && wb >= 3 ? wc : col::surface2);
-    canvas.fillArc(wx, 12, 3, 4, 225, 315, ws == net::State::Online && wb >= 1 ? wc : (ws == net::State::Off ? col::surface2 : wc));
-    canvas.fillCircle(wx, 11, 1, wc);
+    canvas.fillArc(wifiX, wifiY, wifiRadius - 1, wifiRadius, 225, 315,
+                   ws == net::State::Online && wb >= 3 ? wc : col::surface2);
+    canvas.fillArc(wifiX, wifiY, 3, 4, 225, 315,
+                   ws == net::State::Online && wb >= 1 ? wc : (ws == net::State::Off ? col::surface2 : wc));
+    canvas.fillCircle(wifiX, wifiY - 1, 1, wc);
 }
 
 int keycap(int x, int y, int h, const char* label, Glyph g1, Glyph g2) {
@@ -167,8 +181,8 @@ int keycap(int x, int y, int h, const char* label, Glyph g1, Glyph g2) {
     int textW = (label && *label) ? canvas.textWidth(label) : 0;
     int glyphs = (g1 != Glyph::None) + (g2 != Glyph::None);
     int w = 6 + textW + glyphs * 9 + (textW && glyphs ? 2 : 0);
-    canvas.fillRoundRect(x, y, w, h, 3, col::surface2);
-    canvas.drawFastHLine(x + 2, y + h - 1, w - 4, col::line);  // key "depth"
+    canvas.fillSmoothRoundRect(x, y, w, h, 3, col::surface2);
+    if (w > 6) canvas.drawFastHLine(x + 3, y + h - 1, w - 6, col::line);  // key "depth"
     int cx = x + 3;
     if (textW) {
         canvas.setTextDatum(middle_left);
@@ -258,8 +272,8 @@ void scrollbar(int x, int y, int h, float offset, float visible, float total) {
     if (total <= visible) return;
     int thumb = max(8.0f, h * visible / total);
     int ty = y + (h - thumb) * (offset / (total - visible));
-    canvas.fillRoundRect(x, y, 3, h, 1, col::surface2);
-    canvas.fillRoundRect(x, ty, 3, thumb, 1, col::muted);
+    canvas.fillSmoothRoundRect(x, y, 3, h, 1, col::surface2);
+    canvas.fillSmoothRoundRect(x, ty, 3, thumb, 1, col::muted);
 }
 
 void darken() {
@@ -284,8 +298,7 @@ void drawToast() {
     canvas.setFont(font::body());
     int w = canvas.textWidth(toastState.msg) + 20, h = 19;
     int x = (SCREEN_W - w) / 2, y = FOOTER_Y - h - 5;
-    canvas.fillSmoothRoundRect(x, y, w, h, 9, col::surface2);
-    canvas.drawRoundRect(x, y, w, h, 9, toastState.color);
+    fillFramedRoundRect(x, y, w, h, 9, col::surface2, toastState.color);
     canvas.setTextDatum(middle_center);
     canvas.setTextColor(toastState.color);
     canvas.drawString(toastState.msg, SCREEN_W / 2, y + h / 2 + 1);

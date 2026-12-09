@@ -285,6 +285,20 @@ int scanResults(std::vector<Network>& out) {
     return out.size();
 }
 
+String encodeQueryParam(const String& value) {
+    String encoded;
+    for (unsigned char c : value) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            encoded += static_cast<char>(c);
+        } else {
+            char hex[4];
+            snprintf(hex, sizeof(hex), "%%%02X", c);
+            encoded += hex;
+        }
+    }
+    return encoded;
+}
+
 FetchStatus getJson(const String& url, JsonDocument& doc, const JsonDocument& filter, String* date) {
     if (curState != State::Online) return {Fetch::NoWifi, 0, "Not connected to Wi-Fi"};
 
@@ -339,6 +353,7 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
     HTTPClient http;
     http.setConnectTimeout(15000);
     http.setTimeout(15000);
+    if (!want) http.useHTTP10(true);  // full-file streams use a plain response body
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // CDN links redirect
     if (!http.begin(*client, url)) return {Fetch::ConnectFailed, 0, "Bad URL"};
     http.setUserAgent(USER_AGENT);
@@ -352,13 +367,16 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
         return {Fetch::HttpError, code, err};
     }
 
+    const int responseLength = http.getSize();
+    const size_t expected = want ? want : (responseLength > 0 ? responseLength : 0);
     WiFiClient* stream = http.getStreamPtr();
     static uint8_t buf[2048];
     size_t skipped = code == HTTP_CODE_PARTIAL_CONTENT ? skip : 0, written = 0;
     int lastPct = -1;
     uint32_t lastData = millis();
 
-    while (http.connected() && (want == 0 || written < want)) {
+    bool timedOut = false;
+    while (http.connected() && (!expected || written < expected)) {
         size_t avail = stream->available();
         if (avail) {
             size_t n = stream->readBytes(buf, avail > sizeof(buf) ? sizeof(buf) : avail);
@@ -370,20 +388,25 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
                 p += drop;
                 n -= drop;
             }
-            if (want && written + n > want) n = want - written;
+            if (expected && written + n > expected) n = expected - written;
             if (n && !onChunk(p, n)) { http.end(); return {Fetch::HttpError, code, "Write failed"}; }
             written += n;
-            if (onProgress && want) {
-                int pct = (int)(written * 100 / want);
+            if (onProgress && expected) {
+                int pct = (int)(uint64_t(written) * 100 / expected);
                 if (pct != lastPct) { onProgress(pct); lastPct = pct; }
             }
         } else {
-            if (millis() - lastData > 12000) break;
+            if (millis() - lastData > 12000) {
+                timedOut = true;
+                break;
+            }
             delay(2);
         }
     }
     http.end();
-    if (want && written < want) return {Fetch::Empty, code, String("Incomplete (") + written + "/" + want + ")"};
+    if (expected && written < expected)
+        return {Fetch::Empty, code, String("Incomplete (") + written + "/" + expected + ")"};
+    if (timedOut || !written) return {Fetch::Empty, code, "Incomplete download"};
     return {Fetch::Ok, code, ""};
 }
 

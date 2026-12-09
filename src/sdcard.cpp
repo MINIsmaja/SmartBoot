@@ -5,6 +5,7 @@
 #include <memory>
 #include <esp_app_desc.h>
 #include <esp_app_format.h>
+#include "net.h"
 #include "partitions.h"
 
 namespace {
@@ -41,6 +42,16 @@ const char* chipName(uint16_t id) {
 
 bool readAt(File& f, uint32_t offset, void* buf, size_t len) {
     return f.seek(offset) && f.read((uint8_t*)buf, len) == len;
+}
+
+String downloadName(const Firmware& fw) {
+    String name;
+    for (unsigned char c : fw.name + "-" + fw.version) {
+        if (name.length() >= 60) break;
+        name += static_cast<char>(isalnum(c) || c == '-' || c == '.' || c == '_' ? c : '_');
+    }
+    // Prefix the name so even a title beginning with a dot is visible in the SD browser.
+    return "/downloads/FW-" + name;
 }
 
 // Length of the app image at `offset`: header, segments, checksum padding to 16 bytes,
@@ -226,6 +237,60 @@ installer::Check inspect(const String& path, Firmware& fw) {
     c.plan = installer::plan(fw, m);
     c.done = true;
     return c;
+}
+
+bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const char* deviceId,
+                  const std::function<void(int)>& onProgress, String& path, String& error) {
+    constexpr const char* directory = "/downloads";
+    constexpr const char* staging = "/downloads/.smartboot-download.part";
+    if (!mount()) {
+        error = "Insert an SD card";
+        return false;
+    }
+    if (!SD.exists(directory) && !SD.mkdir(directory)) {
+        error = "Couldn't create downloads folder";
+        return false;
+    }
+    const String stem = downloadName(fw);
+    String destination = stem + ".bin";
+    for (int n = 2; n < 100 && SD.exists(destination); n++) destination = stem + "-" + n + ".bin";
+    if (SD.exists(destination) || (SD.exists(staging) && !SD.remove(staging))) {
+        error = "Couldn't make space for the download file";
+        return false;
+    }
+    File file = SD.open(staging, FILE_WRITE);
+    if (!file) {
+        error = "Couldn't open SD download file";
+        return false;
+    }
+
+    bool writeFailed = false;
+    const auto download = net::downloadBinary(fw.url, 0, 0, [&](const uint8_t* data, size_t size) {
+        writeFailed = file.write(data, size) != size;
+        return !writeFailed;
+    }, onProgress, deviceId);
+    file.close();
+    if (download.result != net::Fetch::Ok) {
+        error = writeFailed ? String("Couldn't write to SD card") : download.error;
+    } else {
+        File saved = SD.open(staging);
+        esp_image_header_t header;
+        uint64_t required = uint64_t(manifest.appOffset) + manifest.appSize;
+        for (const auto& data : manifest.data)
+            if (data.copySize) required = std::max(required, uint64_t(data.srcOffset) + data.copySize);
+        const bool valid = saved && saved.size() >= required
+            && readAt(saved, manifest.appOffset, &header, sizeof(header))
+            && header.magic == IMAGE_MAGIC && header.chip_id == CHIP_ESP32S3
+            && imageLength(saved, manifest.appOffset, header) != 0;
+        saved.close();
+        if (!valid) error = "Incomplete or invalid firmware download";
+        else if (SD.rename(staging, destination)) {
+            path = destination;
+            return true;
+        } else error = "Couldn't save firmware to SD";
+    }
+    SD.remove(staging);
+    return false;
 }
 
 bool read(const String& path, uint32_t offset, uint32_t len,

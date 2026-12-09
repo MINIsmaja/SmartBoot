@@ -4,6 +4,7 @@
 #include <esp_app_desc.h>
 #include <esp_app_format.h>
 #include <esp_flash.h>
+#include "catalog.h"
 #include "config.h"
 #include "partitions.h"
 
@@ -25,21 +26,23 @@ bool readDescription(uint32_t offset, String& name, String& version) {
     return name.length() > 0;
 }
 
-void parseEntry(App& a, const String& json) {
+bool parseEntry(App& a, const String& json) {
     JsonDocument doc;
-    if (deserializeJson(doc, json)) return;
+    if (deserializeJson(doc, json)) return false;
     a.id = doc["id"] | "";
     a.name = doc["n"] | "";
     a.version = doc["v"] | "";
     a.color = doc["c"] | 0u;
     for (const char* d : doc["d"].as<JsonArrayConst>()) a.data.push_back(d);
     for (const char* g : doc["g"].as<JsonArrayConst>()) a.grow.push_back(g);
+    return true;
 }
 }  // namespace
 
 namespace apps {
 
 void begin() {
+    discardSdBoot();
     reload();
     parts::Table t;
     if (parts::read(t) && parts::bootSelectsApp(t)) parts::clearBoot(t);
@@ -52,7 +55,7 @@ void reload() {
     Preferences p;
     bool open = p.begin(NS, true, SB_NVS);
     for (const parts::Entry& e : t.entries) {
-        if (!e.isOtaApp()) continue;
+        if (!e.isOtaApp() || !strcmp(e.label, SD_BOOT_LABEL)) continue;
         App a;
         a.label = e.label;
         a.size = e.size;
@@ -68,12 +71,14 @@ int count() { return list.size(); }
 const App& get(int i) { return list[i]; }
 
 const App* byId(const String& id) {
+    if (id.isEmpty()) return nullptr;
+    const String canonical = catalog::canonicalId(id);
     for (const App& a : list)
-        if (id.length() && a.id == id) return &a;
+        if (a.id == canonical || catalog::canonicalId(a.id) == canonical) return &a;
     return nullptr;
 }
 
-void save(const App& app) {
+bool save(const App& app) {
     JsonDocument doc;
     doc["id"] = app.id;
     doc["n"] = app.name;
@@ -86,9 +91,10 @@ void save(const App& app) {
     String json;
     serializeJson(doc, json);
     Preferences p;
-    p.begin(NS, false, SB_NVS);
-    p.putString(app.label.c_str(), json);
+    if (!p.begin(NS, false, SB_NVS)) return false;
+    const bool saved = p.putString(app.label.c_str(), json) == json.length();
     p.end();
+    return saved;
 }
 
 void forget(const String& label) {
@@ -96,6 +102,29 @@ void forget(const String& label) {
     if (!p.begin(NS, false, SB_NVS)) return;
     p.remove(label.c_str());
     p.end();
+}
+
+bool discardSdBoot() {
+    parts::Table table;
+    if (!parts::read(table)) return false;
+    const parts::Entry* slot = parts::find(table, SD_BOOT_LABEL);
+    if (!slot) return true;
+    if (!slot->isOtaApp()) return false;
+
+    Preferences p;
+    if (!p.begin(NS, true, SB_NVS)) return false;
+    const String record = p.getString(SD_BOOT_LABEL);
+    p.end();
+    App staged;
+    if (!parseEntry(staged, record)) return false;
+
+    // Clear the selection before OTA slots are renumbered by the removal.
+    if (parts::bootSelectsApp(table) && !parts::clearBoot(table)) return false;
+    parts::remove(table, SD_BOOT_LABEL);
+    for (const String& label : staged.data) parts::remove(table, label.c_str());
+    if (!parts::write(table)) return false;
+    forget(SD_BOOT_LABEL);
+    return true;
 }
 
 bool launch(const App& app, String* error) {

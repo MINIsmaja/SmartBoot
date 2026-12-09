@@ -78,7 +78,7 @@ public:
         ui::statusBar("Settings");
         int hy = CONTENT_Y + hl * ROW_H;
         canvas.fillRect(0, hy, SCREEN_W, ROW_H, col::surface);
-        canvas.fillRoundRect(0, hy + 4, 3, ROW_H - 8, 1, accent());
+        canvas.fillSmoothRoundRect(0, hy + 4, 3, ROW_H - 8, 1, accent());
         for (int i = 0; i < ROW_COUNT; i++) {
             int y = CONTENT_Y + i * ROW_H;
             canvas.setFont(font::body());

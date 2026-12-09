@@ -17,7 +17,7 @@ void signalBars(int x, int y, int bars, uint16_t on, uint16_t off) {
 }
 
 void lock(int x, int y, uint16_t c) {
-    canvas.fillRoundRect(x, y, 7, 5, 1, c);  // body
+    canvas.fillSmoothRoundRect(x, y, 7, 5, 1, c);  // body
     canvas.drawFastVLine(x + 1, y - 3, 3, c);  // shackle
     canvas.drawFastVLine(x + 5, y - 3, 3, c);
     canvas.drawFastHLine(x + 2, y - 4, 3, c);
@@ -196,8 +196,8 @@ public:
             const net::Network& n = nets[i];
             bool on = (int)i == sel;
             uint16_t rowBg = on ? col::surface2 : col::surface;
-            canvas.fillSmoothRoundRect(4, y, 228, ROW_H - 2, 5, rowBg);
-            if (on) canvas.drawRoundRect(4, y, 228, ROW_H - 2, 5, accent());
+            if (on) ui::fillFramedRoundRect(4, y, 228, ROW_H - 2, 5, rowBg, accent());
+            else canvas.fillSmoothRoundRect(4, y, 228, ROW_H - 2, 5, rowBg);
             int tx = 12;
             if (n.known) {
                 ui::drawIcon(Icon::Check, 15, y + ROW_H / 2 - 1, 11, col::success, rowBg);
@@ -286,8 +286,7 @@ public:
 
         // input box
         int bx = 10, by = 62, bw = 220, bh = 24;
-        canvas.fillSmoothRoundRect(bx, by, bw, bh, 7, col::surface);
-        canvas.drawRoundRect(bx, by, bw, bh, 7, accent());
+        ui::fillFramedRoundRect(bx, by, bw, bh, 7, col::surface, accent());
         canvas.setFont(font::body());
         canvas.setTextDatum(middle_left);
         canvas.setTextColor(col::text);

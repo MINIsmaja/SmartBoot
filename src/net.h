@@ -44,6 +44,7 @@ int scanResults(std::vector<Network>& out);  // -1 = still running, else count
 // HTTPS download, body delivered one line at a time (newline-separated).
 enum class Fetch : uint8_t { Ok, NotModified, NoWifi, ConnectFailed, HttpError, Empty };
 struct FetchStatus { Fetch result; int httpCode; String error; };
+String encodeQueryParam(const String& value);
 
 // etag is read and updated in place for conditional requests (304 handling).
 // onLine(line, index) is called per body line; onProgress(0..100) may be null.

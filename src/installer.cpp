@@ -24,24 +24,13 @@ constexpr size_t MAX_CANDIDATES = 10;       // apps considered for removal
 // Other launchers manage the partition table themselves and would undo SmartBoot's.
 const char* const LAUNCHERS[] = {
     "967e0377b9889c7b82f059fb8a30adda",  // M5Launcher
+    "1897200000000001991",              // M5Launcher Cardputer & ADV
+    "CFW749077c0cf87df91e1459acd40187",  // Launcher (Hub)
+    "CFWa13464721f6de08de8bd19bc2e550",  // Launcher (Hub), ADV catalog
 };
 
 void setError(String* error, const String& message) {
     if (error) *error = message;
-}
-
-String urlEncode(const String& s) {
-    String out;
-    for (char c : s) {
-        if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            out += c;
-        } else {
-            char hex[4];
-            snprintf(hex, sizeof(hex), "%%%02X", (uint8_t)c);
-            out += hex;
-        }
-    }
-    return out;
 }
 
 String mb(uint32_t bytes) {
@@ -100,7 +89,7 @@ uint32_t sizeFor(const installer::DataPart& d) {
 }
 
 bool isProtected(const char* label) {
-    for (const char* keep : {"nvs", "otadata", "factory", "phy_init", SB_NVS, SB_FS})
+    for (const char* keep : {"nvs", "otadata", "factory", "phy_init", SB_NVS, SB_FS, apps::SD_BOOT_LABEL})
         if (!strcmp(label, keep)) return true;
     return false;
 }
@@ -118,8 +107,10 @@ bool usedBy(const std::vector<const App*>& apps, const String& label) {
 // update still has the old version.
 installer::Plan tryLayout(const Table& now, const Firmware& fw, const installer::Manifest& m,
                           const App* old, const std::vector<App>& others, uint32_t mask, bool keepOld,
-                          bool shrink) {
+                          bool shrink, installer::Target target = installer::Target::Internal) {
     installer::Plan p;
+    p.target = target;
+    const bool sdBoot = target == installer::Target::SdBoot;
     Table t = now;
     std::vector<const App*> staying;
     for (size_t i = 0; i < others.size(); i++) {
@@ -168,7 +159,8 @@ installer::Plan tryLayout(const Table& now, const Firmware& fw, const installer:
     }
 
     String err;
-    if (!parts::addApp(t, m.appSize, appLabel(t, fw.name).c_str(), &p.app, &err)) {
+    const String label = sdBoot ? String(apps::SD_BOOT_LABEL) : appLabel(t, fw.name);
+    if (!parts::addApp(t, m.appSize, label.c_str(), &p.app, &err)) {
         p.reason = err;
         return p;
     }
@@ -187,6 +179,10 @@ installer::Plan tryLayout(const Table& now, const Firmware& fw, const installer:
         uint32_t size = sizeFor(d);
         if (wantsRest(d)) size = std::max(size, std::min(d.size, parts::largestFree(t) & ~(parts::SECTOR - 1)));
         Entry* ex = parts::find(t, d.label.c_str());
+        if (sdBoot && ex) {
+            p.reason = "Storage already in use: " + d.label;
+            return p;
+        }
         bool ownOld = old && usedBy({old}, d.label);  // this firmware's earlier install
         // Another app's growable storage is never shared: Game Station writes games straight
         // into it. (With shrink it is not in t right now, so check by name.)
@@ -277,6 +273,11 @@ bool fetchManifest(const Firmware& fw, Manifest& m, String* error) {
         setError(error, "Details aren't loaded");
         return false;
     }
+    if (fw.appImageOnly) {
+        m.version = fw.version;
+        m.appSize = fw.appSize;
+        return m.appSize > 0;
+    }
     JsonDocument filter;
     JsonObject inst = filter["version"]["install"].to<JsonObject>();
     inst["app"]["source_offset"] = true;
@@ -287,7 +288,8 @@ bool fetchManifest(const Firmware& fw, Manifest& m, String* error) {
 
     JsonDocument doc;
     net::FetchStatus st = net::getJson(
-        String(HUB_API) + "/firmwares?fid=" + fw.id + "&version=" + urlEncode(fw.version), doc, filter);
+        String(HUB_API) + "/firmwares?fid=" + net::encodeQueryParam(fw.id)
+            + "&version=" + net::encodeQueryParam(fw.version), doc, filter);
     if (st.result != net::Fetch::Ok) {
         setError(error, st.error);
         return false;
@@ -332,8 +334,12 @@ bool fetchManifest(const Firmware& fw, Manifest& m, String* error) {
     return true;
 }
 
-Plan plan(const Firmware& fw, const Manifest& m) {
+Plan plan(const Firmware& fw, const Manifest& m, Target target) {
     Plan none;
+    if (target == Target::SdBoot && (!m.appSize || (m.sdPath.isEmpty() && fw.url.isEmpty()))) {
+        none.reason = "No valid firmware source";
+        return none;
+    }
     for (const char* id : LAUNCHERS) {
         if (fw.id == id) {
             none.reason = "It's another launcher. It would take over the space SmartBoot manages for apps.";
@@ -346,6 +352,13 @@ Plan plan(const Firmware& fw, const Manifest& m) {
         none.reason = err;
         return none;
     }
+    if (parts::find(now, apps::SD_BOOT_LABEL)) {
+        none.reason = "Restart SmartBoot to release SD boot space";
+        return none;
+    }
+    if (target == Target::SdBoot)
+        return tryLayout(now, fw, m, nullptr, {}, 0, false, false, target);
+
     const App* old = apps::byId(fw.id);
     std::vector<App> others;
     for (int i = 0; i < apps::count(); i++)
@@ -402,7 +415,10 @@ Check check(const Firmware& fw) {
 
 Result install(const Firmware& fw, const Manifest& m, const Plan& p,
                const std::function<void(const char*, int)>& onProgress) {
-    String id = deviceId();
+    String sdPath = m.sdPath;
+    const bool saveToSd = p.target == Target::SdBoot && sdPath.isEmpty();
+    const String id = sdPath.length() || fw.appImageOnly ? String() : deviceId();
+    const char* hwid = id.isEmpty() ? nullptr : id.c_str();
     uint64_t total = m.appSize, done = 0;
     for (const Fill& f : p.fills) total += std::min(f.copySize, f.part.size);
     auto report = [&](const char* stage) {
@@ -418,11 +434,19 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
         return !p.fallbackNeeded || parts::write(p.fallback);
     };
     auto fail = [&](const String& message) -> Result {
+        if (saveToSd) sdcard::unmount();
         apps::reload();
         return {false, message};
     };
+    String err;
+    if (saveToSd) {
+        if (onProgress) onProgress("Downloading to SD", 0);
+        if (!sdcard::saveFirmware(fw, m, hwid, [&](int percent) {
+            if (onProgress) onProgress("Downloading to SD", percent);
+        }, sdPath, err)) return fail(err);
+    }
+    const bool fromSd = sdPath.length() > 0;
     // Copies [offset, offset + length) of the download or SD file into w; "" when it worked.
-    bool fromSd = m.sdPath.length() > 0;
     auto fetch = [&](uint32_t offset, uint32_t length, FlashWriter& w, const char* stage) -> String {
         auto chunk = [&](const uint8_t* d, size_t n) {
             if (!touch() || !w.write(d, n)) return false;
@@ -430,8 +454,8 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
             report(stage);
             return true;
         };
-        if (fromSd) return sdcard::read(m.sdPath, offset, length, chunk) || w.failed ? "" : "Couldn't read the SD card";
-        net::FetchStatus st = net::downloadBinary(fw.url, offset, length, chunk, nullptr, id.c_str());
+        if (fromSd) return sdcard::read(sdPath, offset, length, chunk) || w.failed ? "" : "Couldn't read the SD card";
+        net::FetchStatus st = net::downloadBinary(fw.url, offset, length, chunk, nullptr, hwid);
         if (st.result == net::Fetch::Ok || w.failed) return "";
         return st.error.length() ? st.error : String("Download failed");
     };
@@ -439,7 +463,7 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
     const char* copying = fromSd ? "Copying from SD" : "Downloading";
     report(copying);
     FlashWriter app{p.app.offset, p.app.size};
-    String err = fetch(m.appOffset, m.appSize, app, copying);
+    err = fetch(m.appOffset, m.appSize, app, copying);
     if (app.failed) return fail("Couldn't write to flash");
     if (err.length()) return fail(err);
 
@@ -461,10 +485,6 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
         if (err.length()) return fail(err);
     }
 
-    report("Finishing");
-    if (!parts::write(p.table, &err)) return fail(err);
-    for (const App& gone : p.removes) apps::forget(gone.label);
-    if (p.replaces) apps::forget(p.old.label);
     App a;
     a.label = p.app.label;
     a.id = fw.id;
@@ -474,6 +494,20 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
     for (const DataPart& d : m.data)
         if (wantsRest(d)) a.grow.push_back(d.label);
     a.color = fw.color;
+    report("Finishing");
+    if (p.target == Target::SdBoot) {
+        // Record ownership before exposing the temporary partitions to the bootloader.
+        if (!apps::save(a)) return fail("Couldn't save SD boot information");
+        if (!parts::write(p.table, &err)) return fail(err);
+        if (saveToSd) sdcard::unmount();
+        report("Starting");
+        apps::launch(a, &err);  // restarts on success
+        apps::discardSdBoot();
+        return fail(err);
+    }
+    if (!parts::write(p.table, &err)) return fail(err);
+    for (const App& gone : p.removes) apps::forget(gone.label);
+    if (p.replaces) apps::forget(p.old.label);
     apps::save(a);
     apps::reload();
     return {true, fw.name + " is installed"};
