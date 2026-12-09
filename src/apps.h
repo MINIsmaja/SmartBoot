@@ -18,6 +18,8 @@ struct App {
 
 namespace apps {
 
+inline constexpr char SD_BOOT_LABEL[] = "sb_sdboot";
+
 // Loads the installed apps and points the bootloader back at SmartBoot, so SmartBoot's
 // own restarts (and the serial port's resets) don't start an app.
 void begin();
@@ -27,8 +29,9 @@ int count();
 const App& get(int i);
 const App* byId(const String& id);
 
-void save(const App& app);           // registry entry; the installer writes partitions
+bool save(const App& app);           // registry entry; the installer writes partitions
 void forget(const String& label);    // drop a registry entry
+bool discardSdBoot();                // release the temporary app and its private data
 
 bool launch(const App& app, String* error = nullptr);  // restarts into the app
 // Frees its partitions. When one app is left, its growable storage takes the free space.

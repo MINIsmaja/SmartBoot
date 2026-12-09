@@ -94,8 +94,9 @@ void loadBuiltIn() {
 }
 
 const RecInfo* recInfo(const String& id) {
+    if (id.isEmpty()) return nullptr;
     for (const RecInfo& r : RECOMMENDED)
-        if (id == r.id) return &r;
+        if (id == r.id || id == r.legacyId) return &r;
     return nullptr;
 }
 
@@ -126,6 +127,10 @@ void begin() {
 
 int recommendedCount() { return sizeof(RECOMMENDED) / sizeof(RECOMMENDED[0]); }
 Firmware recommended(int i) { return fromRec(RECOMMENDED[i]); }
+String canonicalId(const String& id) {
+    const RecInfo* entry = recInfo(id);
+    return entry ? String(entry->id) : id;
+}
 uint32_t tileColor(const char* name) { return colorFor(name); }
 int allCount() { return cards.size(); }
 const FwCard& all(int i) { return cards[i]; }
@@ -144,6 +149,7 @@ Firmware loadDetails(const FwCard& c) {
     JsonDocument doc;
     if (!deserializeJson(doc, line)) f.id = doc["id"] | "";
     if (const RecInfo* r = recInfo(f.id)) {  // same firmware as a recommended one
+        f.id = r->id;
         f.name = r->name;
         f.color = colorFor(r->name);
         f.tagline = r->tagline;
@@ -155,6 +161,7 @@ Firmware loadDetails(const FwCard& c) {
 }
 
 bool fetchDetails(Firmware& fw, String* error) {
+    fw.id = canonicalId(fw.id);
     if (!fw.id.length()) {
         if (error) *error = "Unknown firmware";
         return false;
@@ -164,9 +171,21 @@ bool fetchDetails(Firmware& fw, String* error) {
     for (const char* key : {"version", "file", "published_at", "Fs", "as", "ao"}) v[key] = true;
 
     JsonDocument doc;
-    net::FetchStatus st = net::getJson(String(HUB_API) + "/firmwares?fid=" + fw.id, doc, filter);
+    const String query = "?fid=" + net::encodeQueryParam(fw.id);
+    net::FetchStatus st = net::getJson(String(HUB_API) + "/firmwares" + query, doc, filter);
     if (st.result != net::Fetch::Ok) {
-        if (error) *error = st.error;
+        if (st.httpCode == 404) {
+            const RecInfo* entry = recInfo(fw.id);
+            if (entry && entry->releaseUrl) {
+                fw.url = entry->releaseUrl;
+                fw.version = entry->releaseVersion;
+                fw.appSize = fw.size = entry->releaseSize;
+                fw.appOffset = 0;
+                fw.appImageOnly = true;
+                return true;
+            }
+        }
+        if (error) *error = st.httpCode == 404 ? String("Firmware no longer in catalog") : st.error;
         return false;
     }
     JsonObjectConst latest = doc["versions"][0];  // newest first
@@ -179,10 +198,15 @@ bool fetchDetails(Firmware& fw, String* error) {
     fw.size = latest["Fs"] | 0u;
     fw.appSize = latest["as"] | 0u;
     fw.appOffset = latest["ao"] | 0u;
-    const char* file = latest["file"] | "";
-    // Download through LauncherHub so it counts the install; it redirects to the CDN.
-    fw.url = *file ? String(HUB_API) + "/download?fid=" + fw.id + "&file=" + FIRMWARE_CDN + file
-                   : String();
+    const String file = latest["file"] | "";
+    if (file.isEmpty()) {
+        if (error) *error = "No single-file download listed";
+        return false;
+    }
+    // LauncherHub returns both legacy CDN filenames and full download URLs.
+    const String source = file.startsWith("https://") || file.startsWith("http://") ? file : FIRMWARE_CDN + file;
+    fw.url = String(HUB_API) + "/download" + query + "&file=" + net::encodeQueryParam(source);
+    fw.appImageOnly = false;
     return true;
 }
 

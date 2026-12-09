@@ -29,7 +29,7 @@ void click(Key k) {
 void dimWhenIdle() {
     uint32_t after = DIM_OPTIONS[settings::get().dimAfter].ms;
     if (!dimmed && after && millis() - input::lastActivityMs() > after) {
-        M5Cardputer.Display.setBrightness(8);
+        M5Cardputer.Display.setBrightness(12);
         dimmed = true;
     }
 }
@@ -38,13 +38,13 @@ void dimWhenIdle() {
 void setup() {
     usbdrive::init();  // before anything uses the serial port
     auto cfg = M5.config();
+    // Let the Cardputer driver pick its default landscape rotation across M5GFX versions.
     M5Cardputer.begin(cfg, true);
     Serial.begin(115200);
     Serial.setRxBufferSize(8192);  // room for the catalog's large header line on sideload
     settings::load();
     devtools::begin();
 
-    M5Cardputer.Display.setRotation(1);
     settings::applyBrightness();
     M5Cardputer.Speaker.setVolume(80);
     canvas.setColorDepth(16);

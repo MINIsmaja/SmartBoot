@@ -116,8 +116,8 @@ class Store : public Screen {
     void rowFrame(int i, int y, int& x, int& w, int& h, bool& on) {
         on = i == sel[tab];
         x = 4; w = 228; h = rowH() - 3;
-        canvas.fillSmoothRoundRect(x, y, w, h, 6, on ? col::surface2 : col::surface);
-        if (on) canvas.drawRoundRect(x, y, w, h, 6, accent());
+        if (on) ui::fillFramedRoundRect(x, y, w, h, 6, col::surface2, accent());
+        else canvas.fillSmoothRoundRect(x, y, w, h, 6, col::surface);
     }
 
     void drawRow(int i, int y) {
@@ -277,6 +277,7 @@ class Details : public Screen {
 
     int maxScroll() const { return max(0, contentH - BODY_H); }
     bool installable() const { return check.done && check.plan.ok; }
+    bool hasInstallOptions() const { return check.done && check.manifest.appSize; }
 
     int drawTags(int x, int y) {
         canvas.setFont(font::small());
@@ -327,7 +328,7 @@ class Details : public Screen {
         }
         if (!p.ok) {
             color = col::danger;
-            return "Can't install: " + p.reason;
+            return "Internal: " + p.reason;
         }
         color = col::warning;
         if (!p.removes.empty()) {
@@ -356,7 +357,7 @@ public:
             case Key::Up: target = max(0, target - 16); break;
             case Key::Down: target = min(maxScroll(), target + 16); break;
             case Key::Ok:
-                if (installable()) nav::push(screens::confirmInstall(fw, check));
+                if (hasInstallOptions()) nav::push(screens::confirmInstall(fw, check));
                 else if (net::state() != net::State::Online) ui::toast("Connect to Wi-Fi first", col::warning);
                 else if (check.done) ui::toast("This one can't be installed", col::warning);
                 else ui::toast("Couldn't load the install info", col::warning);
@@ -430,7 +431,9 @@ public:
         canvas.clearClipRect();
 
         ui::scrollbar(235, BODY_Y, BODY_H - 2, scroll, BODY_H, contentH);
-        if (check.done && !check.plan.ok)
+        if (hasInstallOptions())
+            ui::footer({{"ok", "options"}, {"ud", "scroll"}, {"esc", "back"}});
+        else if (check.done && !check.plan.ok)
             ui::footer({{"ud", "scroll"}, {"esc", "back"}});
         else
             ui::footer({{"ok", check.plan.replaces ? "update" : "install"}, {"ud", "scroll"}, {"esc", "back"}});
@@ -442,13 +445,12 @@ public:
 class Dialog : public Screen {
 protected:
     int choice = 1;
-    virtual const char* actionLabel() const = 0;
     virtual void act() = 0;
     // A short title, the app's name on its own line, then the body (its color can warn).
-    void frame(const char* title, const String& name, const String& body, uint16_t bodyColor) {
+    void frame(const char* title, const String& name, const String& body, uint16_t bodyColor,
+               const char* action = nullptr) {
         const int x = 12, y = 19, w = 216, h = 98;
-        canvas.fillSmoothRoundRect(x, y, w, h, 10, col::surface);
-        canvas.drawRoundRect(x, y, w, h, 10, col::line);
+        ui::fillFramedRoundRect(x, y, w, h, 10, col::surface, col::line);
         canvas.setFont(font::title());
         canvas.setTextDatum(top_left);
         canvas.setTextColor(col::text);
@@ -462,14 +464,18 @@ protected:
         canvas.setFont(font::small());
         ui::wrapText(body.c_str(), x + 12, y + 40, w - 24, 11, bodyColor);
 
-        const char* labels[2] = {"Cancel", actionLabel()};
+        const bool installOptions = action == nullptr;
+        const char* labels[2] = {installOptions ? "Internal" : "Cancel", installOptions ? "External" : action};
         for (int i = 0; i < 2; i++) {
             int bx = x + 12 + i * 100, by = y + h - 26, bw = 92, bh = 19;
             bool on = i == choice;
-            canvas.fillSmoothRoundRect(bx, by, bw, bh, 9, on ? accent() : col::surface2);
+            const uint16_t fill = installOptions ? (i == 1 ? col::warning : col::surface2)
+                                            : (on ? accent() : col::surface2);
+            if (installOptions && on) ui::fillFramedRoundRect(bx, by, bw, bh, 9, fill, col::text);
+            else canvas.fillSmoothRoundRect(bx, by, bw, bh, 9, fill);
             canvas.setFont(font::body());
             canvas.setTextDatum(middle_center);
-            canvas.setTextColor(on ? TFT_WHITE : col::muted);
+            canvas.setTextColor(installOptions ? (i == 1 ? col::bg : col::text) : (on ? TFT_WHITE : col::muted));
             canvas.drawString(labels[i], bx + bw / 2, by + bh / 2 + 1);
         }
     }
@@ -494,8 +500,10 @@ public:
 class ConfirmInstall : public Dialog {
     Firmware fw;
     installer::Check check;
+    installer::Plan sdPlan;
 
-    const char* actionLabel() const override { return check.plan.replaces ? "Update" : "Install"; }
+    bool fromSd() const { return check.manifest.sdPath.length(); }
+
     void act() override {
         int battery = M5.Power.getBatteryLevel();
         bool charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
@@ -512,14 +520,36 @@ public:
     void set(const Firmware& f, const installer::Check& c) {
         fw = f;
         check = c;
-        choice = 1;
+        sdPlan = installer::plan(fw, check.manifest, installer::Target::SdBoot);
+        choice = sdPlan.ok && (fromSd() || !check.plan.ok) ? 1 : 0;
+    }
+
+    void onKey(const KeyEvent& e) override {
+        if (e.key != Key::Ok) return Dialog::onKey(e);
+        const installer::Plan& selected = choice == 1 ? sdPlan : check.plan;
+        if (!selected.ok) {
+            ui::toast(selected.reason.c_str(), col::warning);
+            return;
+        }
+        if (choice == 1) check.plan = std::move(sdPlan);
+        nav::pop();
+        act();
     }
 
     void draw() override {
         const installer::Plan& p = check.plan;
         String body;
         uint16_t color = col::muted;
-        if (!p.removes.empty()) {
+        if (choice == 1) {
+            if (!sdPlan.ok) {
+                body = sdPlan.reason;
+                color = col::warning;
+            } else if (fromSd()) body = "Copy from SD and boot. Power cycle to return.";
+            else body = "Download to SD and boot. Power cycle to return.";
+        } else if (!p.ok) {
+            body = p.reason;
+            color = col::warning;
+        } else if (!p.removes.empty()) {
             body = "To make room, this removes ";
             for (size_t i = 0; i < p.removes.size(); i++)
                 body += (i ? (i + 1 == p.removes.size() ? " and " : ", ") : "") + p.removes[i].name;
@@ -531,15 +561,15 @@ public:
         } else if (p.replaces) {
             body = "Its saved data stays.";
         } else {
-            body = "Turn the Cardputer off and on to come back to " APP_NAME ".";
+            body = "Install to flash and add to Home.";
         }
-        frame(p.replaces ? "Update this app?" : "Install this app?", fw.name, body, color);
+        frame("Choose how to run", fw.name, body, color);
+        ui::footer({{"lr", "choose"}, {"ok", "select"}, {"esc", "back"}});
     }
 };
 
 class ConfirmRemove : public Dialog {
     App app;
-    const char* actionLabel() const override { return "Remove"; }
     void act() override {
         canvas.fillScreen(col::bg);  // freeing space can take a few seconds
         canvas.setFont(font::title());
@@ -559,7 +589,7 @@ public:
     }
     void draw() override {
         frame("Remove this app?", app.name,
-              "Its saved data goes too. You can install it again from the store.", col::muted);
+              "Its saved data goes too. You can install it again from the store.", col::muted, "Remove");
     }
 };
 
@@ -580,7 +610,7 @@ class Install : public Screen {
         stage = s;
         pct = p;
         canvas.fillScreen(col::bg);
-        ui::statusBar("Installing");
+        ui::statusBar(check.plan.target == installer::Target::SdBoot ? "SD Boot" : "Installing");
         ui::firmwareTile(102, 24, 36, fw.color, fw.name.c_str());
         canvas.setFont(font::title());
         canvas.setTextDatum(top_center);

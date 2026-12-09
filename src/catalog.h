@@ -17,6 +17,7 @@ struct Firmware {
     uint32_t appOffset = 0;   // bytes to skip at the start of the download
     uint32_t color = 0;       // 0xRRGGBB tile color, derived from the name
     bool recommended = false;
+    bool appImageOnly = false;  // standalone release with no LauncherHub manifest
 };
 
 // Lean index entry kept in RAM for every "All" firmware (~68 bytes). The firmware ID
@@ -36,6 +37,7 @@ void begin();  // mount storage, load cached catalog or the built-in fallback
 
 int recommendedCount();
 Firmware recommended(int i);  // built on demand from the table in flash (recommended.h)
+String canonicalId(const String& id);  // follows remapped catalog IDs
 uint32_t tileColor(const char* name);  // a calm 0xRRGGBB color picked from the name
 
 int allCount();

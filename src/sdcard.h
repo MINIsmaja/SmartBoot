@@ -31,6 +31,10 @@ bool list(const String& path, bool allFiles, Listing& out);
 // for, app name and version) and plans its install. Fills fw for the Details screen.
 installer::Check inspect(const String& path, Firmware& fw);
 
+// Saves a complete store image under /downloads and returns its path on success.
+bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const char* deviceId,
+                  const std::function<void(int)>& onProgress, String& path, String& error);
+
 // Streams bytes [offset, offset + len) of a file to onChunk; false on a read error.
 bool read(const String& path, uint32_t offset, uint32_t len,
           const std::function<bool(const uint8_t*, size_t)>& onChunk);

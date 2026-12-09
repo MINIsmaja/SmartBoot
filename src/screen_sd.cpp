@@ -113,8 +113,8 @@ class SdBrowser : public Screen {
         const sdcard::Entry& e = listing.entries[i];
         bool on = i == sel;
         int x = 4, w = 228, h = ROW_H - 3;
-        canvas.fillSmoothRoundRect(x, y, w, h, 6, on ? col::surface2 : col::surface);
-        if (on) canvas.drawRoundRect(x, y, w, h, 6, accent());
+        if (on) ui::fillFramedRoundRect(x, y, w, h, 6, col::surface2, accent());
+        else canvas.fillSmoothRoundRect(x, y, w, h, 6, col::surface);
         int ix = x + 4, iy = y + 3;
         if (e.dir) {  // folder: tab + body
             uint16_t c = rgb(0xFFB547);

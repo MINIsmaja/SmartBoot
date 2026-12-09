@@ -18,6 +18,8 @@ const Item ITEMS[] = {
     {"About", "Device info and key guide", Icon::Info, rgb(0x6E8BB3)},
 };
 constexpr int FIXED = sizeof(ITEMS) / sizeof(ITEMS[0]);
+constexpr int TILE_SIZE = 56;
+constexpr int FRAME_PADDING = 4;
 
 class Home : public Screen {
     int sel = 0;
@@ -55,11 +57,37 @@ class Home : public Screen {
     void appTile(int i, int x, int cy, int size, float t) {
         uint16_t c = mix(colorOf(i), col::surface, t * 170);
         canvas.fillSmoothRoundRect(x - size / 2, cy - size / 2, size, size, size / 4, c);
-        char letter[2] = {(char)toupper(apps::get(i).name[0]), 0};
-        canvas.setFont(font::title());
+        char letter[2] = {static_cast<char>(toupper(static_cast<unsigned char>(apps::get(i).name[0]))), 0};
+        canvas.setFont(font::big());
+        canvas.setTextSize(float(size) / TILE_SIZE);
         canvas.setTextDatum(middle_center);
         canvas.setTextColor(mix(TFT_WHITE, c, t * 120));
         canvas.drawString(letter, x, cy + 1);
+        canvas.setTextSize(1);
+    }
+
+    void pageDots(int n) const {
+        constexpr int size = 4, gap = 2, expansion = 6, margin = 8;
+        const int step = size + gap;
+        const int shown = min(n, (SCREEN_W - 2 * margin - expansion + gap) / step);
+        const float focus = constrain(pos, 0.0f, float(n - 1));
+        const int active = int(focus);
+        const int first = constrain(active - shown / 2, 0, n - shown);
+        const int totalWidth = shown * step - gap + expansion;
+        int x = (SCREEN_W - totalWidth) / 2;
+
+        // Share the extra width between adjacent dots so the row stays centered.
+        const int nextGrowth = lroundf((focus - active) * expansion);
+
+        for (int slot = 0; slot < shown; ++slot) {
+            const int i = first + slot;
+            const int growth = i == active ? expansion - nextGrowth : i == active + 1 ? nextGrowth : 0;
+            const int width = size + growth;
+            const uint16_t idle = isApp(i) ? col::muted : col::faint;
+            canvas.fillSmoothRoundRect(x, 113, width, size, size / 2,
+                                       mix(idle, accent(), growth * 255 / expansion));
+            x += width + gap;
+        }
     }
 
 public:
@@ -87,6 +115,12 @@ public:
         ui::statusBar(APP_NAME);
 
         const int n = count(), cy = 49;
+        const int frameSize = TILE_SIZE + 2 * FRAME_PADDING;
+        const int frameRadius = TILE_SIZE / 4 + FRAME_PADDING;
+        const int frameX = SCREEN_W / 2 - frameSize / 2, frameY = cy - frameSize / 2;
+        ui::fillFramedRoundRect(frameX, frameY, frameSize, frameSize, frameRadius,
+                               col::bg, mix(colorOf(sel), col::bg, 110));
+
         // Far tiles first so the centre one overlaps its neighbours.
         int order[n];
         for (int i = 0; i < n; i++) order[i] = i;
@@ -95,7 +129,7 @@ public:
             float d = i - pos;
             if (fabsf(d) > 2.5f) continue;
             float t = min(1.0f, fabsf(d));
-            int size = 56 - 18 * t;
+            int size = TILE_SIZE - 18 * t;
             int x = 120 + d * 70;
             if (isApp(i)) {
                 appTile(i, x, cy, size, t);
@@ -105,8 +139,6 @@ public:
                 ui::drawIcon(fixed(i).icon, x, cy, size * 0.58f, mix(TFT_WHITE, c, t * 120), c);
             }
         }
-        canvas.drawRoundRect(120 - 32, cy - 32, 64, 64, 17, mix(colorOf(sel), col::bg, 110));
-
         String name = isApp(sel) ? apps::get(sel).name : String(fixed(sel).name);
         String desc = isApp(sel) ? "Installed app" + (apps::get(sel).version.length() ? " - " + apps::get(sel).version : String())
                                  : String(fixed(sel).desc);
@@ -121,17 +153,7 @@ public:
         canvas.setTextColor(col::muted);
         canvas.drawString(desc, 120, 101);
 
-        // Page dots
-        int x = 120 - (n * 6 + 6) / 2;
-        for (int i = 0; i < n; i++) {
-            if (i == sel) {
-                canvas.fillSmoothRoundRect(x, 113, 10, 4, 2, accent());
-                x += 14;
-            } else {
-                canvas.fillSmoothCircle(x + 2, 115, 2, isApp(i) ? col::muted : col::faint);
-                x += 6;
-            }
-        }
+        pageDots(n);
         if (isApp(sel))
             ui::footer({{"lr", "choose"}, {"ok", "start"}, {"tab", "remove"}});
         else

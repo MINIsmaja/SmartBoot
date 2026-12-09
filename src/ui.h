@@ -16,6 +16,7 @@ enum class Glyph : uint8_t { None, Up, Down, Left, Right, Enter };
 struct Hint { const char* key; const char* action; };
 
 void drawIcon(Icon icon, int cx, int cy, int size, uint16_t color, uint16_t bg);
+void fillFramedRoundRect(int x, int y, int w, int h, int radius, uint16_t fill, uint16_t border);
 void statusBar(const char* title);
 void footer(std::initializer_list<Hint> hints);
 // Draws a keycap and returns its width. label may be empty when only a glyph is wanted.
@@ -34,12 +35,12 @@ void toast(const char* msg, uint16_t color = col::text);
 bool toastVisible();
 void drawToast();
 
-// Moves v toward target; returns true while still moving.
+// Moves v toward target; returns true whenever v changes, including the final snap.
 inline bool approach(float& v, float target, float k = 0.35f) {
-    float d = target - v;
-    if (fabsf(d) < 0.02f) { v = target; return false; }
-    v += d * k;
-    return true;
+    const float previous = v;
+    const float delta = target - v;
+    v = fabsf(delta) < 0.02f ? target : v + delta * k;
+    return v != previous;
 }
 
 }  // namespace ui

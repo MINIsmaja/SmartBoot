@@ -288,8 +288,8 @@ public:
         for (int i = 0; i < COUNT; i++) {
             int y = top + i * (cardH + gap);
             bool on = i == sel;
-            canvas.fillSmoothRoundRect(6, y, 228, cardH, 8, on ? col::surface2 : col::surface);
-            if (on) canvas.drawRoundRect(6, y, 228, cardH, 8, accent());
+            if (on) ui::fillFramedRoundRect(6, y, 228, cardH, 8, col::surface2, accent());
+            else canvas.fillSmoothRoundRect(6, y, 228, cardH, 8, col::surface);
             ui::drawIcon(items[i].icon, 30, y + cardH / 2, 28, on ? accent() : col::muted,
                          on ? col::surface2 : col::surface);
             canvas.setFont(font::title());

@@ -15,6 +15,8 @@
 // from apps the user already agreed to remove).
 namespace installer {
 
+enum class Target { Internal, SdBoot };
+
 struct DataPart {
     uint8_t subtype = 0;        // parts::SUB_FAT / SUB_SPIFFS / SUB_LITTLEFS
     String label;
@@ -42,6 +44,7 @@ struct Fill {                   // a data partition to prepare
 
 struct Plan {
     bool ok = false;
+    Target target = Target::Internal;
     String reason;              // why it can't be installed (when !ok)
     std::vector<App> removes;   // other apps that must be removed to make room
     std::vector<String> shrinks;  // "Game Station's storage shrinks to 1.2 MB"
@@ -56,7 +59,7 @@ struct Plan {
 };
 
 // Pure planning against the current partition table; writes nothing.
-Plan plan(const Firmware& fw, const Manifest& m);
+Plan plan(const Firmware& fw, const Manifest& m, Target target = Target::Internal);
 
 // What the store knows about installing one firmware: its manifest and the plan.
 struct Check {
