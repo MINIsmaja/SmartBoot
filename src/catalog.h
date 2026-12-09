@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <functional>
 #include <vector>
+#include "net.h"
 
 // Firmware comes from LauncherHub, M5Launcher's online catalog. Its firmware IDs are
 // M5Burner's, and its downloads redirect to M5Burner's CDN.
@@ -45,6 +46,12 @@ const FwCard& all(int i);        // most downloaded first
 Firmware loadDetails(const FwCard& c);  // ID, name and blurbs from flash (works offline)
 // Fill in version, sizes and the download link from LauncherHub. Needs Wi-Fi.
 bool fetchDetails(Firmware& fw, String* error = nullptr);
+
+// Read from the catalog's download URL, falling back to its same-host proxy if the
+// redirected connection cannot open and the destination has received no bytes.
+net::FetchStatus downloadFirmware(const Firmware& fw, size_t offset, size_t length,
+                                  const std::function<bool(const uint8_t*, size_t)>& onChunk,
+                                  const std::function<void(int)>& onProgress, const char* deviceId);
 
 // Search over the All list.
 void setQuery(const String& q);

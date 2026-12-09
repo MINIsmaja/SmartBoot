@@ -210,6 +210,24 @@ bool fetchDetails(Firmware& fw, String* error) {
     return true;
 }
 
+net::FetchStatus downloadFirmware(const Firmware& fw, size_t offset, size_t length,
+                                  const std::function<bool(const uint8_t*, size_t)>& onChunk,
+                                  const std::function<void(int)>& onProgress, const char* deviceId) {
+    bool received = false;
+    const auto status = net::downloadBinary(fw.url, offset, length, [&](const uint8_t* data, size_t size) {
+        received = true;
+        return onChunk(data, size);
+    }, onProgress, deviceId);
+    const bool redirectFailed = status.result == net::Fetch::ConnectFailed ||
+        (status.httpCode >= 300 && status.httpCode < 400);
+    constexpr char redirectPrefix[] = HUB_API "/download?";
+    if (!received && redirectFailed && fw.url.startsWith(redirectPrefix)) {
+        const String proxyUrl = HUB_API "/proxy?" + fw.url.substring(sizeof(redirectPrefix) - 1);
+        return net::downloadBinary(proxyUrl, offset, length, onChunk, onProgress, deviceId);
+    }
+    return status;
+}
+
 void setQuery(const String& q) {
     theQuery = q;
     filterIdx.clear();

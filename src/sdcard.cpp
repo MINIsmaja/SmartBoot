@@ -265,7 +265,7 @@ bool saveFirmware(const Firmware& fw, const installer::Manifest& manifest, const
     }
 
     bool writeFailed = false;
-    const auto download = net::downloadBinary(fw.url, 0, 0, [&](const uint8_t* data, size_t size) {
+    const auto download = catalog::downloadFirmware(fw, 0, 0, [&](const uint8_t* data, size_t size) {
         writeFailed = file.write(data, size) != size;
         return !writeFailed;
     }, onProgress, deviceId);

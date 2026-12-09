@@ -455,7 +455,7 @@ Result install(const Firmware& fw, const Manifest& m, const Plan& p,
             return true;
         };
         if (fromSd) return sdcard::read(sdPath, offset, length, chunk) || w.failed ? "" : "Couldn't read the SD card";
-        net::FetchStatus st = net::downloadBinary(fw.url, offset, length, chunk, nullptr, hwid);
+        net::FetchStatus st = catalog::downloadFirmware(fw, offset, length, chunk, nullptr, hwid);
         if (st.result == net::Fetch::Ok || w.failed) return "";
         return st.error.length() ? st.error : String("Download failed");
     };

@@ -364,7 +364,7 @@ FetchStatus downloadBinary(const String& url, size_t skip, size_t want,
     if (code != HTTP_CODE_OK && code != HTTP_CODE_PARTIAL_CONTENT) {
         String err = code < 0 ? HTTPClient::errorToString(code) : String("HTTP error ") + code;
         http.end();
-        return {Fetch::HttpError, code, err};
+        return {code < 0 ? Fetch::ConnectFailed : Fetch::HttpError, code, err};
     }
 
     const int responseLength = http.getSize();
